@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { extractTranslationResult, translateWithClaudeCli } from './translator';
+import { extractTranslationResult, looksUntranslated, translateWithClaudeCli } from './translator';
 import { XClient, parseXCookieInput } from './xClient';
 
 async function run(): Promise<void> {
@@ -37,6 +37,12 @@ async function run(): Promise<void> {
   await assert.rejects(() => client.fetchImageDataUrl('https://evil.example.com/a.jpg'));
   await assert.rejects(() => translateWithClaudeCli('hello', 'haiku; rm -rf /'));
   assert.strictEqual(extractTranslationResult('preamble\n<result>你好世界</result>'), '你好世界');
+  const jaSrc = '12月に入ったからさまざまな媒体が一年の振り返りをはじめたわね！';
+  assert.strictEqual(looksUntranslated(jaSrc, jaSrc), true, 'echoed source must be detected');
+  assert.strictEqual(looksUntranslated(jaSrc, ' ' + jaSrc + '\n'), true, 'echo with whitespace must be detected');
+  assert.strictEqual(looksUntranslated(jaSrc, '進入12月了，各家媒體都開始做年度回顧了呢！'), false);
+  assert.strictEqual(looksUntranslated('Hello world', '你好，世界'), false);
+  assert.strictEqual(looksUntranslated('Hello world', 'Hello world'), true);
 
   console.log('[PASS] X Cookie 3-format parser, translator tag extraction & security boundary checks');
 

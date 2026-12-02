@@ -2,7 +2,7 @@
   "name": "vs-x",
   "displayName": "VS X",
   "description": "在 VS Code 側邊欄低調閱讀 X (Twitter) 動態與留言串（支援本地 Claude CLI 翻譯與省資源模式）",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "local",
   "engines": {
     "vscode": "^1.85.0"
