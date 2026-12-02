@@ -1,0 +1,125 @@
+{
+  "name": "vs-x",
+  "displayName": "VS X",
+  "description": "在 VS Code 側邊欄低調閱讀 X (Twitter) 動態與留言串（支援本地 Claude CLI 翻譯與省資源模式）",
+  "version": "0.1.4",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vs-x",
+          "title": "X",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "vs-x": [
+        {
+          "type": "webview",
+          "id": "vsX.feedView",
+          "name": "X"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "VS X",
+      "properties": {
+        "vsX.claudeModel": {
+          "type": "string",
+          "default": "haiku",
+          "enum": [
+            "haiku",
+            "sonnet",
+            "opus"
+          ],
+          "enumDescriptions": [
+            "Claude Haiku（預設：速度最快、最省額度）",
+            "Claude Sonnet（進階語境理解與雙關梗翻譯）",
+            "Claude Opus（最高品質，速度較慢）"
+          ],
+          "description": "使用本地 Claude CLI 翻譯推文時指定的模型"
+        },
+        "vsX.claudePath": {
+          "type": "string",
+          "default": "",
+          "description": "自訂本地 claude CLI 執行檔路徑（留空則自動偵測 ~/.local/bin/claude 或 PATH）"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "vsX.refresh",
+        "title": "X: 重新整理時間軸",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vsX.toggleStealth",
+        "title": "X: 切換自動載入圖片 (預設關閉以省資源)",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "vsX.selectClaudeModel",
+        "title": "X: 選擇 Claude 翻譯模型 (haiku / sonnet / opus)"
+      },
+      {
+        "command": "vsX.importCookie",
+        "title": "X: 匯入 Cookie (.txt / .json / 剪貼簿)",
+        "icon": "$(key)"
+      },
+      {
+        "command": "vsX.clearCookie",
+        "title": "X: 清除已儲存的 Cookie"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "vsX.refresh",
+          "when": "view == vsX.feedView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vsX.toggleStealth",
+          "when": "view == vsX.feedView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "vsX.importCookie",
+          "when": "view == vsX.feedView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vsX.selectClaudeModel",
+          "when": "view == vsX.feedView",
+          "group": "1_settings@1"
+        },
+        {
+          "command": "vsX.clearCookie",
+          "when": "view == vsX.feedView",
+          "group": "1_settings@2"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node ./out/testParser.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

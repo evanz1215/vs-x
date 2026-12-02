@@ -1,0 +1,79 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { extractTranslationResult, translateWithClaudeCli } from './translator';
+import { XClient, parseXCookieInput } from './xClient';
+
+async function run(): Promise<void> {
+  // 1. Unit checks for all 3 cookie formats
+  const jsonParsed = parseXCookieInput(
+    JSON.stringify([
+      { name: 'auth_token', value: 'tok123', domain: '.x.com' },
+      { name: 'ct0', value: 'csrf456', domain: 'x.com' },
+      { name: 'other', value: 'skip', domain: '.example.com' },
+    ])
+  );
+  assert.strictEqual(jsonParsed.hasAuth, true);
+  assert.strictEqual(jsonParsed.csrfToken, 'csrf456');
+  assert.strictEqual(jsonParsed.count, 2);
+
+  const netscapeParsed = parseXCookieInput(
+    [
+      '# Netscape HTTP Cookie File',
+      '#HttpOnly_.x.com\tTRUE\t/\tTRUE\t1900000000\tauth_token\tat999',
+      '.x.com\tTRUE\t/\tTRUE\t1900000000\tct0\tct888',
+    ].join('\n')
+  );
+  assert.strictEqual(netscapeParsed.hasAuth, true);
+  assert.strictEqual(netscapeParsed.csrfToken, 'ct888');
+
+  const rawParsed = parseXCookieInput('Cookie: auth_token=a1; ct0=c1');
+  assert.strictEqual(rawParsed.hasAuth, true);
+
+  // 2. Security boundary check: reject SSRF / non-twimg hosts & invalid model arguments
+  const client = new XClient();
+  await assert.rejects(() => client.fetchImageDataUrl('http://127.0.0.1:8080/a.png'));
+  await assert.rejects(() => client.fetchImageDataUrl('https://evil.example.com/a.jpg'));
+  await assert.rejects(() => translateWithClaudeCli('hello', 'haiku; rm -rf /'));
+  assert.strictEqual(extractTranslationResult('preamble\n<result>你好世界</result>'), '你好世界');
+
+  console.log('[PASS] X Cookie 3-format parser, translator tag extraction & security boundary checks');
+
+  // 2.5 Live Claude CLI translation check
+  const tr = await translateWithClaudeCli('ずっと忘れない最高のアイドル！', 'haiku');
+  assert.ok(tr.length > 0 && !tr.includes('<result>'), `Unexpected translation output: ${tr}`);
+  console.log('[PASS] Live Claude CLI haiku translation:', tr);
+
+  // 3. Live end-to-end check if Downloads/x.com_cookies.txt exists
+  const dlCookie = path.join(os.homedir(), 'Downloads', 'x.com_cookies.txt');
+  if (fs.existsSync(dlCookie)) {
+    const info = client.setCookieInput(fs.readFileSync(dlCookie, 'utf8'));
+    assert.strictEqual(info.hasAuth, true, 'Downloads x.com_cookies.txt should have auth_token & ct0');
+
+    const feed = await client.fetchFeed('for_you');
+    assert.ok(feed.chains.length >= 5, `Expected >= 5 tweets, got ${feed.chains.length}`);
+    assert.strictEqual(feed.hasNextPage, true, 'Expected pagination cursor');
+
+    const more = await client.fetchMoreFeed();
+    assert.ok(more.chains.length >= 3, `Expected >= 3 paginated tweets, got ${more.chains.length}`);
+
+    const first = feed.chains[0].posts[0];
+    const detail = await client.fetchTweetDetail(first.id);
+    assert.ok(detail.target !== null, 'TweetDetail should resolve focal tweet');
+
+    if (first.avatarUrl) {
+      const dataUrl = await client.fetchImageDataUrl(first.avatarUrl);
+      assert.ok(dataUrl.startsWith('data:image/'), 'Avatar proxy should return data:image/*');
+    }
+
+    console.log(
+      `[PASS] Live X check: feed=${feed.chains.length}, nextPage=${more.chains.length}, detailReplies=${detail.replies.length}`
+    );
+  }
+}
+
+run().catch(err => {
+  console.error('[FAIL]', err);
+  process.exit(1);
+});
