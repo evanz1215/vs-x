@@ -7,3 +7,4 @@ tsconfig.json
 *.vsix
 node_modules/**
 .gitignore
+.doit/**
