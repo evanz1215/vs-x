@@ -43,6 +43,9 @@ async function run(): Promise<void> {
   assert.strictEqual(looksUntranslated(jaSrc, '進入12月了，各家媒體都開始做年度回顧了呢！'), false);
   assert.strictEqual(looksUntranslated('Hello world', '你好，世界'), false);
   assert.strictEqual(looksUntranslated('Hello world', 'Hello world'), true);
+  // claudePath picks the executable to run, so workspace settings must not override it
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.contributes.configuration.properties['vsX.claudePath'].scope, 'machine');
 
   console.log('[PASS] X Cookie 3-format parser, translator tag extraction & security boundary checks');
 
