@@ -63,6 +63,8 @@ const USER_AGENT =
 const WEB_BEARER =
   'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
 
+const FETCH_TIMEOUT_MS = 15000;
+
 // shortcut: fallback Relay IDs verified on x-web; auto-refreshed from x-web bundles on 400/404/422
 const DEFAULT_QUERY_IDS = {
   HomeTimeline: 'aZwkBSVPlVqZDyKiZpmOGQ',
@@ -508,7 +510,15 @@ export class XClient {
     const url = `https://x.com/i/api/graphql/${qid}/${opName}?variables=${encodeURIComponent(
       JSON.stringify(variables)
     )}`;
-    const res = await fetch(url, { headers: this.getApiHeaders() });
+    let res: Response;
+    try {
+      res = await fetch(url, { headers: this.getApiHeaders(), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    } catch (err) {
+      if ((err as Error)?.name === 'TimeoutError') {
+        throw new Error(`X API 請求逾時（超過 ${FETCH_TIMEOUT_MS / 1000} 秒），請稍後再試`);
+      }
+      throw err;
+    }
 
     if ((res.status === 400 || res.status === 404 || res.status === 422) && !retried) {
       await this.refreshQueryIds();
@@ -517,6 +527,9 @@ export class XClient {
 
     if (res.status === 401 || res.status === 403) {
       throw new Error(`X 認證失敗 (HTTP ${res.status})，請確認 auth_token 與 ct0 是否有效`);
+    }
+    if (res.status === 429) {
+      throw new Error('X API 請求太頻繁 (HTTP 429)，請稍等幾分鐘再重新整理');
     }
     if (!res.ok) {
       throw new Error(`X API 回應錯誤 (HTTP ${res.status})`);
@@ -530,17 +543,20 @@ export class XClient {
       const html = await (
         await fetch('https://x.com/home', {
           headers: { Cookie: this.cookies.cookieHeader, 'User-Agent': USER_AGENT, Accept: 'text/html' },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         })
       ).text();
       const entryUrl = html.match(/https:\/\/abs\.twimg\.com\/x-web\/x-web\/entry-client-[^"'\s>]+\.js/)?.[0];
       if (!entryUrl) return;
 
-      const entryJs = await (await fetch(entryUrl)).text();
+      const entryJs = await (await fetch(entryUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })).text();
       const level1 = [...new Set([...entryJs.matchAll(/assets\/[A-Za-z0-9_.-]+\.js/g)].map(m => m[0]))];
       await Promise.all(
         level1.map(async ref => {
           try {
-            const js = await (await fetch('https://abs.twimg.com/x-web/x-web/' + ref)).text();
+            const js = await (
+              await fetch('https://abs.twimg.com/x-web/x-web/' + ref, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+            ).text();
             for (const m of js.matchAll(/params:\{id:`([^`]+)`[\s\S]{0,200}?name:`([^`]+)`/g)) {
               const id = m[1];
               const name = m[2] as keyof typeof DEFAULT_QUERY_IDS;
@@ -632,6 +648,7 @@ export class XClient {
         'User-Agent': USER_AGENT,
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(`圖片載入失敗 (${res.status})`);

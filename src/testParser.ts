@@ -47,6 +47,37 @@ async function run(): Promise<void> {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   assert.strictEqual(pkg.contributes.configuration.properties['vsX.claudePath'].scope, 'machine');
 
+  // X API timeout / 429: stub fetch, record every call's signal, restore afterwards
+  const realFetch = globalThis.fetch;
+  const signals: unknown[] = [];
+  let stub: () => Promise<Response> = async () => new Response('');
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) => {
+    signals.push(init?.signal);
+    return stub();
+  }) as typeof fetch;
+  try {
+    const stubClient = new XClient();
+    stubClient.setCookieInput('auth_token=a1; ct0=c1');
+    stub = async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    };
+    await assert.rejects(() => stubClient.fetchFeed('for_you'), (e: Error) => e.message.includes('逾時'));
+    stub = async () => new Response('', { status: 429 });
+    await assert.rejects(
+      () => stubClient.fetchFeed('for_you'),
+      (e: Error) => e.message.includes('429') && e.message.includes('太頻繁')
+    );
+    // 404 triggers refreshQueryIds (fetches x.com/home) then a retry
+    stub = async () => new Response('', { status: 404 });
+    await assert.rejects(() => stubClient.fetchFeed('for_you'), /HTTP 404/);
+    stub = async () => new Response('', { status: 500 });
+    await assert.rejects(() => stubClient.fetchImageDataUrl('https://pbs.twimg.com/a.jpg'), /500/);
+    assert.strictEqual(signals.length, 6);
+    signals.forEach((s, i) => assert.ok(s instanceof AbortSignal, `fetch call ${i} has no AbortSignal`));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
   console.log('[PASS] X Cookie 3-format parser, translator tag extraction & security boundary checks');
 
   // 2.5 Live Claude CLI translation check
