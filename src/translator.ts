@@ -21,6 +21,26 @@ export function looksUntranslated(source: string, output: string): boolean {
   return srcKana >= 5 && outKana * 2 >= srcKana;
 }
 
+// Run at most `max` tasks at once; extra tasks wait in FIFO order until a slot frees up
+export function createLimiter(max: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>(r => queue.push(r));
+    else active++;
+    try {
+      return await task();
+    } finally {
+      const next = queue.shift();
+      if (next) next(); // hand the slot straight to the next waiter
+      else active--;
+    }
+  };
+}
+
+const MAX_CONCURRENT_TRANSLATIONS = 2;
+const limitTranslation = createLimiter(MAX_CONCURRENT_TRANSLATIONS);
+
 const translationCache = new Map<string, string>();
 const MAX_CACHE = 200;
 
@@ -83,7 +103,8 @@ export async function translateWithClaudeCli(
     SYSTEM_PROMPT,
   ];
 
-  const runOnce = () => new Promise<string>((resolve, reject) => {
+  // Queue wait happens outside the promise below, so the 35s timeout starts at spawn
+  const runOnce = () => limitTranslation(() => new Promise<string>((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd: os.tmpdir(),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -122,7 +143,7 @@ export async function translateWithClaudeCli(
     });
 
     child.stdin.end(`${USER_INSTRUCTION}\n<tweet>\n${safeBody}\n</tweet>`);
-  });
+  }));
 
   let translated = await runOnce();
   if (looksUntranslated(trimmed, translated)) {

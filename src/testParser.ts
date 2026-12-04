@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { extractTranslationResult, looksUntranslated, translateWithClaudeCli } from './translator';
+import { createLimiter, extractTranslationResult,looksUntranslated, translateWithClaudeCli } from './translator';
 import { XClient, parseXCookieInput } from './xClient';
 
 async function run(): Promise<void> {
@@ -77,6 +77,26 @@ async function run(): Promise<void> {
   } finally {
     globalThis.fetch = realFetch;
   }
+
+  // Translation limiter: 5 jobs, at most 2 running at once, a failing job must not block the rest
+  const limit = createLimiter(2);
+  let running = 0;
+  let peak = 0;
+  const job = (i: number) => limit(async () => {
+    running++;
+    peak = Math.max(peak, running);
+    await new Promise(r => setTimeout(r, 20));
+    running--;
+    if (i === 1) throw new Error('boom');
+    return i;
+  });
+  const settled = await Promise.allSettled([0, 1, 2, 3, 4].map(job));
+  assert.strictEqual(peak, 2);
+  assert.deepStrictEqual(
+    settled.map(s => (s.status === 'fulfilled' ? s.value : (s.reason as Error).message)),
+    [0, 'boom', 2, 3, 4]
+  );
+  assert.strictEqual(running, 0);
 
   console.log('[PASS] X Cookie 3-format parser, translator tag extraction & security boundary checks');
 
