@@ -510,15 +510,17 @@ export class XClient {
     const url = `https://x.com/i/api/graphql/${qid}/${opName}?variables=${encodeURIComponent(
       JSON.stringify(variables)
     )}`;
-    let res: Response;
-    try {
-      res = await fetch(url, { headers: this.getApiHeaders(), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    } catch (err) {
+    // the timeout signal also covers reading the body, so res.json() can throw TimeoutError too
+    const toFriendly = (err: unknown): never => {
       if ((err as Error)?.name === 'TimeoutError') {
         throw new Error(`X API 請求逾時（超過 ${FETCH_TIMEOUT_MS / 1000} 秒），請稍後再試`);
       }
       throw err;
-    }
+    };
+    const res = await fetch(url, {
+      headers: this.getApiHeaders(),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    }).catch(toFriendly);
 
     if ((res.status === 400 || res.status === 404 || res.status === 422) && !retried) {
       await this.refreshQueryIds();
@@ -534,7 +536,7 @@ export class XClient {
     if (!res.ok) {
       throw new Error(`X API 回應錯誤 (HTTP ${res.status})`);
     }
-    return res.json();
+    return res.json().catch(toFriendly);
   }
 
   private async refreshQueryIds(): Promise<void> {

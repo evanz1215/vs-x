@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { createLimiter, extractTranslationResult,looksUntranslated, translateWithClaudeCli } from './translator';
+import { createLimiter, extractTranslationResult, looksUntranslated, translateWithClaudeCli } from './translator';
 import { XClient, parseXCookieInput } from './xClient';
 
 async function run(): Promise<void> {
@@ -50,10 +50,12 @@ async function run(): Promise<void> {
   // X API timeout / 429: stub fetch, record every call's signal, restore afterwards
   const realFetch = globalThis.fetch;
   const signals: unknown[] = [];
-  let stub: () => Promise<Response> = async () => new Response('');
-  globalThis.fetch = ((_url: unknown, init?: RequestInit) => {
+  const urls: string[] = [];
+  let stub: (url: string) => Promise<Response> = async () => new Response('');
+  globalThis.fetch = ((url: unknown, init?: RequestInit) => {
+    urls.push(String(url));
     signals.push(init?.signal);
-    return stub();
+    return stub(String(url));
   }) as typeof fetch;
   try {
     const stubClient = new XClient();
@@ -67,12 +69,36 @@ async function run(): Promise<void> {
       () => stubClient.fetchFeed('for_you'),
       (e: Error) => e.message.includes('429') && e.message.includes('太頻繁')
     );
-    // 404 triggers refreshQueryIds (fetches x.com/home) then a retry
-    stub = async () => new Response('', { status: 404 });
+    // headers arrive but the body read times out
+    stub = async () =>
+      ({
+        status: 200,
+        ok: true,
+        json: async () => {
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      } as unknown as Response);
+    await assert.rejects(() => stubClient.fetchFeed('for_you'), (e: Error) => e.message.includes('逾時'));
+    // 404 triggers refreshQueryIds (home -> entry-client -> chunk) then a retry
+    const entryUrl = 'https://abs.twimg.com/x-web/x-web/entry-client-abc.js';
+    stub = async url => {
+      if (url === 'https://x.com/home') return new Response(`<script src="${entryUrl}"></script>`);
+      if (url === entryUrl) return new Response('import("assets/chunk1.js")');
+      if (url === 'https://abs.twimg.com/x-web/x-web/assets/chunk1.js') return new Response('');
+      return new Response('', { status: 404 });
+    };
+    const before404 = urls.length;
     await assert.rejects(() => stubClient.fetchFeed('for_you'), /HTTP 404/);
+    assert.deepStrictEqual(urls.slice(before404).map(u => u.split('?')[0]), [
+      'https://x.com/i/api/graphql/aZwkBSVPlVqZDyKiZpmOGQ/HomeTimeline',
+      'https://x.com/home',
+      entryUrl,
+      'https://abs.twimg.com/x-web/x-web/assets/chunk1.js',
+      'https://x.com/i/api/graphql/aZwkBSVPlVqZDyKiZpmOGQ/HomeTimeline',
+    ]);
     stub = async () => new Response('', { status: 500 });
     await assert.rejects(() => stubClient.fetchImageDataUrl('https://pbs.twimg.com/a.jpg'), /500/);
-    assert.strictEqual(signals.length, 6);
+    assert.strictEqual(signals.length, 9);
     signals.forEach((s, i) => assert.ok(s instanceof AbortSignal, `fetch call ${i} has no AbortSignal`));
   } finally {
     globalThis.fetch = realFetch;
