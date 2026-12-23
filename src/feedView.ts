@@ -898,6 +898,7 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
           '<span class="spacer"></span>' +
           '<span class="time">' + esc(fmtTime(post.takenAt)) + '</span>' +
           textBtns +
+          '<button class="ext-link" data-copy-url="' + esc(post.url) + '" title="複製推文連結">🔗</button>' +
           '<button class="ext-link" data-ext-url="' + esc(post.url) + '" title="在瀏覽器開啟">↗</button>' +
         '</div>' +
         (post.text ? '<div class="text">' + esc(post.text) + '</div>' : '') +
@@ -1119,6 +1120,15 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
     if (extBtn) {
       e.stopPropagation();
       vscode.postMessage({ type: 'openExternal', url: extBtn.getAttribute('data-ext-url') });
+      return;
+    }
+
+    const copyUrlBtn = target.closest('[data-copy-url]');
+    if (copyUrlBtn instanceof HTMLElement) {
+      e.stopPropagation();
+      vscode.postMessage({ type: 'copyText', text: copyUrlBtn.getAttribute('data-copy-url') });
+      copyUrlBtn.textContent = '✓';
+      setTimeout(() => { copyUrlBtn.textContent = '🔗'; }, 1200);
       return;
     }
 
