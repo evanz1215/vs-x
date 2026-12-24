@@ -100,6 +100,73 @@ async function run(): Promise<void> {
     await assert.rejects(() => stubClient.fetchImageDataUrl('https://pbs.twimg.com/a.jpg'), /500/);
     assert.strictEqual(signals.length, 9);
     signals.forEach((s, i) => assert.ok(s instanceof AbortSignal, `fetch call ${i} has no AbortSignal`));
+
+    // Profile page: header fields, pinned label, pinned post not repeated on page 2, unavailable accounts
+    const userJson = (result: unknown) => new Response(JSON.stringify({ data: { user_result_by_screen_name: { result } } }));
+    const tweetEntry = (id: string, social?: string) => ({
+      entryId: `tweet-${id}`,
+      content: {
+        __typename: 'TimelineTimelineItem',
+        itemContent: {
+          social_context: social ? { text: social } : undefined,
+          tweet_results: { result: { rest_id: id, core: { user_results: { result: { core: { screen_name: 'nasa' } } } } } },
+        },
+      },
+    });
+    stub = async () =>
+      userJson({
+        profile_user_originals_timeline: {
+          timeline: {
+            instructions: [
+              { __typename: 'TimelinePinEntry', entry: tweetEntry('1', '已釘選') },
+              {
+                __typename: 'TimelineAddEntries',
+                entries: [
+                  tweetEntry('2'),
+                  { content: { __typename: 'TimelineTimelineCursor', cursor_type: 'Bottom', value: 'next' } },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    const page1 = await stubClient.fetchUserPosts('nasa', null);
+    assert.deepStrictEqual(page1.chains.map(c => c.id), ['1', '2']);
+    assert.strictEqual(page1.chains[0].posts[0].isPinned, true);
+    assert.strictEqual(page1.chains[0].posts[0].repostedBy, undefined);
+    assert.strictEqual(page1.cursor, 'next');
+    const page2 = await stubClient.fetchUserPosts('nasa', 'next');
+    assert.deepStrictEqual(page2.chains.map(c => c.id), ['2']);
+
+    stub = async () =>
+      userJson({
+        __typename: 'User',
+        core: { name: 'NASA', screen_name: 'NASA' },
+        profile_bio: {
+          description: 'a &amp; b https://t.co/x',
+          entities: { description: { urls: [{ url: 'https://t.co/x', expanded_url: 'https://nasa.gov' }] } },
+        },
+        relationship_counts: { followers: 5, following: 3 },
+      });
+    const profile = await stubClient.fetchUserProfile('nasa');
+    assert.strictEqual(profile.bio, 'a & b https://nasa.gov');
+    assert.strictEqual(profile.followerCount, 5);
+    stub = async () => userJson({ __typename: 'UserUnavailable', unavailable_reason: 'Suspended' });
+    await assert.rejects(() => stubClient.fetchUserProfile('nasa'), /停權/);
+    stub = async () => new Response('{"data":{}}');
+    await assert.rejects(() => stubClient.fetchUserProfile('nasa'), /找不到/);
+    await assert.rejects(() => stubClient.fetchUserProfile('a/b'), /無效/);
+    await assert.rejects(() => stubClient.fetchUserPosts('a/b', null), /無效/);
+
+    // a stale profile query id is refreshed from the profile page's own chunks
+    stub = async url => {
+      if (url === 'https://x.com/X') return new Response('<link href="https://abs.twimg.com/x-web/x-web/assets/p1.js">');
+      if (url.endsWith('/assets/p1.js')) {
+        return new Response('params:{id:`newId`,metadata:{},name:`UserOriginalsTimeline`');
+      }
+      return url.includes('/newId/') ? userJson({}) : new Response('', { status: 404 });
+    };
+    assert.deepStrictEqual(await stubClient.fetchUserPosts('nasa', null), { chains: [], cursor: null });
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -148,13 +215,18 @@ async function run(): Promise<void> {
     const detail = await client.fetchTweetDetail(first.id);
     assert.ok(detail.target !== null, 'TweetDetail should resolve focal tweet');
 
+    const profile = await client.fetchUserProfile(first.username);
+    assert.strictEqual(profile.username, first.username);
+    const posts = await client.fetchUserPosts(first.username, null);
+    assert.ok(posts.chains.length > 0, 'Profile page should list posts');
+
     if (first.avatarUrl) {
       const dataUrl = await client.fetchImageDataUrl(first.avatarUrl);
       assert.ok(dataUrl.startsWith('data:image/'), 'Avatar proxy should return data:image/*');
     }
 
     console.log(
-      `[PASS] Live X check: feed=${feed.chains.length}, nextPage=${more.chains.length}, detailReplies=${detail.replies.length}`
+      `[PASS] Live X check: feed=${feed.chains.length}, nextPage=${more.chains.length}, detailReplies=${detail.replies.length}, profilePosts=${posts.chains.length}`
     );
   }
 }

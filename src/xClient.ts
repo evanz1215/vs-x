@@ -30,7 +30,25 @@ export interface XPost {
   media: MediaItem[];
   quotedPost?: QuotedPost;
   repostedBy?: string;
+  isPinned?: boolean;
   url: string;
+}
+
+export interface UserProfile {
+  username: string;
+  fullName: string;
+  avatarUrl: string;
+  isVerified: boolean;
+  isProtected: boolean;
+  bio: string;
+  postCount: number;
+  followingCount: number;
+  followerCount: number;
+}
+
+export interface UserPostsResult {
+  chains: TweetChain[];
+  cursor: string | null;
 }
 
 export interface TweetChain {
@@ -70,6 +88,8 @@ const DEFAULT_QUERY_IDS = {
   HomeTimeline: 'aZwkBSVPlVqZDyKiZpmOGQ',
   HomeLatestTimelineQuery: 'Wp7K5J7uEAuLRdeoPJ1Lmw',
   TweetDetail: 'Ujh2jA_cKq7H9BLgX9OwQA',
+  UserByScreenName: 'gFItwaarqCVk6mXBeVywRA',
+  UserOriginalsTimeline: 'JPHh5YxR8-2_Y5zRE0FHrQ',
 };
 
 const RELAY_PV = {
@@ -82,6 +102,18 @@ const RELAY_PV = {
   __relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider: false,
   __relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider: false,
   __relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider: true,
+};
+
+// X answers 422 when a variable declared by the query is missing
+const PROFILE_POSTS_PV = {
+  ...RELAY_PV,
+  __relay_internal__pv__brandpartnerlabelenabledrelayprovider: false,
+  __relay_internal__pv__brandpartnerreviewenabledrelayprovider: false,
+  __relay_internal__pv__brandpartnertaggingenabledrelayprovider: false,
+  __relay_internal__pv__composerv2enabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetcomponentsmediavideochaptersfetchenabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetcomponentssupplementaryframeenabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: false,
 };
 
 function isAllowedXCookieDomain(domain?: string): boolean {
@@ -381,6 +413,11 @@ export function parseTimelineInstructions(instructions: any[]): {
       } else if (typename === 'TimelineTimelineItem') {
         const post = extractPostFromItemContent(content.content || content.itemContent);
         if (post && !seen.has(post.id)) {
+          if (inst.__typename === 'TimelinePinEntry') {
+            // here the social context is the "Pinned" label, not a reposter
+            post.isPinned = true;
+            post.repostedBy = undefined;
+          }
           seen.add(post.id);
           chains.push({ id: post.id, posts: [post] });
         }
@@ -457,6 +494,35 @@ export function parseTweetDetailJson(json: any, focalId: string): PostDetailResu
   return { parents, target, replies };
 }
 
+export function parseUserProfile(json: any, username: string): UserProfile {
+  const u = json?.data?.user_result_by_screen_name?.result;
+  if (!u) {
+    throw new Error(`找不到使用者 @${username}`);
+  }
+  if (u.__typename !== 'User') {
+    throw new Error(`無法檢視 @${username}${u.unavailable_reason === 'Suspended' ? '：帳號已被停權' : ''}`);
+  }
+
+  let bio: string = u.profile_bio?.description || '';
+  for (const link of u.profile_bio?.entities?.description?.urls || []) {
+    if (typeof link?.url === 'string' && typeof link.expanded_url === 'string') {
+      bio = bio.replace(link.url, () => link.expanded_url);
+    }
+  }
+
+  return {
+    username: u.core?.screen_name || username,
+    fullName: u.core?.name || username,
+    avatarUrl: u.avatar?.image_url || '',
+    isVerified: Boolean(u.verification?.is_blue_verified || u.verification?.verified),
+    isProtected: Boolean(u.privacy?.protected),
+    bio: decodeHtmlEntities(bio.trim()),
+    postCount: u.tweet_counts?.tweets ?? 0,
+    followingCount: u.relationship_counts?.following ?? 0,
+    followerCount: u.relationship_counts?.followers ?? 0,
+  };
+}
+
 export class XClient {
   private cookies: ParsedXCookies | null = null;
   private queryIds = { ...DEFAULT_QUERY_IDS };
@@ -523,7 +589,7 @@ export class XClient {
     }).catch(toFriendly);
 
     if ((res.status === 400 || res.status === 404 || res.status === 422) && !retried) {
-      await this.refreshQueryIds();
+      await this.refreshQueryIds(opName);
       return this.callGraphql(opName, variables, true);
     }
 
@@ -539,20 +605,28 @@ export class XClient {
     return res.json().catch(toFriendly);
   }
 
-  private async refreshQueryIds(): Promise<void> {
+  private async refreshQueryIds(opName: keyof typeof DEFAULT_QUERY_IDS): Promise<void> {
     if (!this.cookies) return;
+    // the profile timeline chunk is only listed in the HTML of a logged-out profile page
+    const fromProfilePage = opName === 'UserOriginalsTimeline';
     try {
       const html = await (
-        await fetch('https://x.com/home', {
-          headers: { Cookie: this.cookies.cookieHeader, 'User-Agent': USER_AGENT, Accept: 'text/html' },
+        await fetch(fromProfilePage ? 'https://x.com/X' : 'https://x.com/home', {
+          headers: {
+            ...(fromProfilePage ? {} : { Cookie: this.cookies.cookieHeader }),
+            'User-Agent': USER_AGENT,
+            Accept: 'text/html',
+          },
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         })
       ).text();
-      const entryUrl = html.match(/https:\/\/abs\.twimg\.com\/x-web\/x-web\/entry-client-[^"'\s>]+\.js/)?.[0];
-      if (!entryUrl) return;
-
-      const entryJs = await (await fetch(entryUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })).text();
-      const level1 = [...new Set([...entryJs.matchAll(/assets\/[A-Za-z0-9_.-]+\.js/g)].map(m => m[0]))];
+      let chunkList = html;
+      if (!fromProfilePage) {
+        const entryUrl = html.match(/https:\/\/abs\.twimg\.com\/x-web\/x-web\/entry-client-[^"'\s>]+\.js/)?.[0];
+        if (!entryUrl) return;
+        chunkList = await (await fetch(entryUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })).text();
+      }
+      const level1 = [...new Set([...chunkList.matchAll(/assets\/[A-Za-z0-9_.-]+\.js/g)].map(m => m[0]))];
       await Promise.all(
         level1.map(async ref => {
           try {
@@ -632,6 +706,39 @@ export class XClient {
       ...RELAY_PV,
     });
     return parseTweetDetailJson(json, tweetId);
+  }
+
+  public async fetchUserProfile(username: string): Promise<UserProfile> {
+    if (!/^\w+$/.test(username)) {
+      throw new Error('無效的使用者名稱');
+    }
+    const json = await this.callGraphql('UserByScreenName', {
+      screenName: username,
+      withIdentity: true,
+      __relay_internal__pv__xclientsfeaturesappviewercansendmoneyrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+    });
+    return parseUserProfile(json, username);
+  }
+
+  public async fetchUserPosts(username: string, cursor: string | null): Promise<UserPostsResult> {
+    if (!/^\w+$/.test(username)) {
+      throw new Error('無效的使用者名稱');
+    }
+    const json = await this.callGraphql('UserOriginalsTimeline', {
+      count: 20,
+      cursor,
+      screenName: username,
+      sortByMostLiked: false,
+      ...PROFILE_POSTS_PV,
+    });
+    const instructions: any[] =
+      json?.data?.user_result_by_screen_name?.result?.profile_user_originals_timeline?.timeline?.instructions || [];
+    // X repeats the pinned post on every page
+    const parsed = parseTimelineInstructions(
+      cursor ? instructions.filter(i => i?.__typename !== 'TimelinePinEntry') : instructions
+    );
+    return { chains: parsed.chains, cursor: parsed.chains.length > 0 ? parsed.bottomCursor : null };
   }
 
   public async fetchImageDataUrl(url: string): Promise<string> {

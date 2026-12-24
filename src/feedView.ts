@@ -50,7 +50,17 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
           break;
         case 'openPost':
           if (typeof msg.id === 'string') {
-            await this.loadPostDetail(msg.id);
+            await this.loadPostDetail(msg.id, msg.viewId);
+          }
+          break;
+        case 'openProfile':
+          if (typeof msg.username === 'string') {
+            await this.loadProfile(msg.username, msg.viewId);
+          }
+          break;
+        case 'loadMoreProfile':
+          if (typeof msg.username === 'string' && typeof msg.cursor === 'string') {
+            await this.loadMoreProfile(msg.username, msg.cursor, msg.viewId);
           }
           break;
         case 'openExternal':
@@ -174,21 +184,53 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private async loadPostDetail(tweetId: string): Promise<void> {
+  // viewId is echoed back so a late reply lands in the view that asked for it
+  private async loadPostDetail(tweetId: string, viewId: unknown): Promise<void> {
     if (!this.client.hasCookies()) return;
-    this.postMessage({ type: 'loading', target: 'detail', id: tweetId });
     try {
       const detail = await this.client.fetchTweetDetail(tweetId);
       this.postMessage({
         type: 'postDetailData',
-        id: tweetId,
+        viewId,
         detail,
       });
     } catch (err: any) {
       this.postMessage({
         type: 'error',
         target: 'detail',
+        viewId,
         message: err?.message || '載入推文串失敗',
+      });
+    }
+  }
+
+  private async loadProfile(username: string, viewId: unknown): Promise<void> {
+    try {
+      const [profile, posts] = await Promise.all([
+        this.client.fetchUserProfile(username),
+        this.client.fetchUserPosts(username, null),
+      ]);
+      this.postMessage({ type: 'profileData', viewId, profile, ...posts });
+    } catch (err: any) {
+      this.postMessage({
+        type: 'error',
+        target: 'detail',
+        viewId,
+        message: err?.message || '載入個人頁失敗',
+      });
+    }
+  }
+
+  private async loadMoreProfile(username: string, cursor: string, viewId: unknown): Promise<void> {
+    try {
+      const posts = await this.client.fetchUserPosts(username, cursor);
+      this.postMessage({ type: 'moreProfileData', viewId, ...posts });
+    } catch (err: any) {
+      this.postMessage({
+        type: 'error',
+        target: 'moreProfile',
+        viewId,
+        message: err?.message || '載入下一頁失敗',
       });
     }
   }
@@ -394,6 +436,13 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  button.author, button.handle {
+    padding: 0;
+    text-align: left;
+  }
+  button.author:hover, button.handle:hover {
+    text-decoration: underline;
   }
   .spacer {
     flex: 1;
@@ -663,11 +712,10 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
 
   <div id="detailScreen" class="hidden">
     <div class="backbar">
-      <button id="backBtn" class="back-btn">← 返回時間軸</button>
+      <button id="backBtn" class="back-btn">← 返回</button>
       <button id="detailExtBtn" class="ext-link" title="在瀏覽器開啟">↗ 原推文</button>
     </div>
     <div id="detailContent"></div>
-    <div id="detailStatus" class="status-box hidden"></div>
   </div>
 
 <script nonce="${nonce}">
@@ -681,7 +729,8 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
     detectedCookieName: null,
   };
   let savedScrollY = 0;
-  let currentDetailUrl = '';
+  let view = null; // post or profile shown in detailScreen
+  const viewStack = []; // views behind it, kept as live DOM so going back needs no refetch
   let reqCounter = 0;
   const pendingImages = new Map();
   const resolvedImages = new Map();
@@ -696,7 +745,7 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
   const loadMoreWrap = document.getElementById('loadMoreWrap');
   const loadMoreBtn = document.getElementById('loadMoreBtn');
   const detailContent = document.getElementById('detailContent');
-  const detailStatus = document.getElementById('detailStatus');
+  const detailExtBtn = document.getElementById('detailExtBtn');
   const modelBtn = document.getElementById('modelBtn');
   const modelLabel = document.getElementById('modelLabel');
   const autoMediaBtn = document.getElementById('autoMediaBtn');
@@ -874,9 +923,12 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
 
   function renderPostHtml(post, isTarget) {
     const verified = post.isVerified ? ' ✓' : '';
-    const repost = post.repostedBy
+    const repost = post.isPinned
+      ? '<div class="repost-label">📌 已釘選</div>'
+      : post.repostedBy
       ? '<div class="repost-label">↻ ' + esc(post.repostedBy) + ' 轉發</div>'
       : '';
+    const profileAttrs = ' data-profile="' + esc(post.username) + '" title="查看 @' + esc(post.username) + ' 的個人頁"';
     const avatar = state.autoLoadMedia && post.avatarUrl
       ? '<img class="avatar" data-src="' + esc(post.avatarUrl) + '" alt="" />'
       : '';
@@ -893,8 +945,8 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
         repost +
         '<div class="header">' +
           avatar +
-          '<span class="author">' + esc(post.fullName) + verified + '</span>' +
-          '<span class="handle">@' + esc(post.username) + '</span>' +
+          '<button class="author"' + profileAttrs + '>' + esc(post.fullName) + verified + '</button>' +
+          '<button class="handle"' + profileAttrs + '>@' + esc(post.username) + '</button>' +
           '<span class="spacer"></span>' +
           '<span class="time">' + esc(fmtTime(post.takenAt)) + '</span>' +
           textBtns +
@@ -919,6 +971,88 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
     div.className = 'chain';
     div.innerHTML = chain.posts.map(p => renderPostHtml(p, false)).join('');
     return div;
+  }
+
+  function renderProfileHtml(p) {
+    const avatar = state.autoLoadMedia && p.avatarUrl
+      ? '<img class="avatar" data-src="' + esc(p.avatarUrl) + '" alt="" />'
+      : '';
+    return (
+      '<div class="chain">' +
+        '<div class="header">' +
+          avatar +
+          '<span class="author">' + esc(p.fullName) + (p.isVerified ? ' ✓' : '') + '</span>' +
+          '<span class="handle">@' + esc(p.username) + '</span>' +
+        '</div>' +
+        (p.bio ? '<div class="text">' + esc(p.bio) + '</div>' : '') +
+        '<div class="meta">' +
+          '<span>' + fmtNum(p.postCount) + ' 則推文</span>' +
+          '<span>' + fmtNum(p.followingCount) + ' 正在跟隨</span>' +
+          '<span>' + fmtNum(p.followerCount) + ' 跟隨者</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function showView(v, scrollY) {
+    view = v;
+    detailContent.replaceChildren(v.el);
+    detailExtBtn.textContent = v.username ? '↗ 個人頁' : '↗ 原推文';
+    window.scrollTo(0, scrollY);
+  }
+
+  function openView(props, request, loadingText) {
+    if (detailScreen.classList.contains('hidden')) {
+      savedScrollY = window.scrollY;
+      feedScreen.classList.add('hidden');
+      detailScreen.classList.remove('hidden');
+    } else if (view) {
+      view.scrollY = window.scrollY;
+      viewStack.push(view);
+    }
+    const el = document.createElement('div');
+    el.innerHTML = '<div class="status-box">' + esc(loadingText) + '</div>';
+    showView({ ...props, id: ++reqCounter, el }, 0);
+    vscode.postMessage({ ...request, viewId: view.id });
+  }
+
+  function closeDetailScreen() {
+    destroyVideosIn(detailContent);
+    detailContent.replaceChildren();
+    view = null;
+    viewStack.length = 0;
+    detailScreen.classList.add('hidden');
+    feedScreen.classList.remove('hidden');
+  }
+
+  function findView(viewId) {
+    return [view, ...viewStack].find(v => v && v.id === viewId);
+  }
+
+  function loadMoreProfile(v) {
+    if (v.loadingMore) return;
+    v.loadingMore = true;
+    v.moreFailed = false;
+    v.el.querySelector('[data-profile-more]').textContent = '載入中...';
+    vscode.postMessage({ type: 'loadMoreProfile', username: v.username, cursor: v.cursor, viewId: v.id });
+  }
+
+  function appendProfilePosts(v, msg) {
+    const oldBtn = v.el.querySelector('[data-profile-more]');
+    if (oldBtn) oldBtn.parentElement.remove();
+    for (const c of msg.chains) {
+      const el = renderChainEl(c);
+      v.el.appendChild(el);
+      observeAutoImages(el);
+    }
+    v.loadingMore = false;
+    v.cursor = msg.cursor;
+    if (v.cursor) {
+      v.el.insertAdjacentHTML(
+        'beforeend',
+        '<div class="load-more-wrap"><button class="btn-secondary" data-profile-more="1">載入更多推文</button></div>'
+      );
+    }
   }
 
   function updateUIState() {
@@ -1083,23 +1217,32 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
   });
 
   document.getElementById('backBtn').addEventListener('click', () => {
-    destroyVideosIn(detailContent);
-    detailScreen.classList.add('hidden');
-    feedScreen.classList.remove('hidden');
+    const prev = viewStack.pop();
+    if (prev) {
+      destroyVideosIn(detailContent);
+      showView(prev, prev.scrollY);
+      return;
+    }
+    closeDetailScreen();
     window.scrollTo(0, savedScrollY);
   });
 
-  document.getElementById('detailExtBtn').addEventListener('click', () => {
-    if (currentDetailUrl) {
-      vscode.postMessage({ type: 'openExternal', url: currentDetailUrl });
+  detailExtBtn.addEventListener('click', () => {
+    if (view) {
+      vscode.postMessage({ type: 'openExternal', url: view.url });
     }
   });
 
   let loadingMore = false;
   window.addEventListener('scroll', () => {
-    if (loadingMore || !detailScreen.classList.contains('hidden')) return;
-    if (loadMoreWrap.classList.contains('hidden')) return;
-    if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 750) {
+    const nearBottom = window.innerHeight + window.scrollY >= document.body.offsetHeight - 750;
+    if (view) {
+      // after a failure only the button retries, so scrolling cannot hammer X
+      if (nearBottom && view.cursor && !view.moreFailed) loadMoreProfile(view);
+      return;
+    }
+    if (loadingMore || loadMoreWrap.classList.contains('hidden')) return;
+    if (nearBottom) {
       loadingMore = true;
       loadMoreBtn.textContent = '載入中...';
       vscode.postMessage({ type: 'loadMore' });
@@ -1259,20 +1402,30 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
+    const profileBtn = target.closest('[data-profile]');
+    if (profileBtn) {
+      const username = profileBtn.getAttribute('data-profile');
+      // already on this person's page
+      if (view && view.username && view.username.toLowerCase() === username.toLowerCase()) return;
+      openView(
+        { username, url: 'https://x.com/' + username },
+        { type: 'openProfile', username },
+        '正在讀取 @' + username + ' 的個人頁...'
+      );
+      return;
+    }
+
+    if (target.closest('[data-profile-more]')) {
+      loadMoreProfile(view);
+      return;
+    }
+
     const openEl = target.closest('[data-open-id]');
     if (openEl) {
       const id = openEl.getAttribute('data-open-id');
       const url = openEl.getAttribute('data-open-url');
       if (id) {
-        if (detailScreen.classList.contains('hidden')) {
-          savedScrollY = window.scrollY;
-        }
-        destroyVideosIn(detailContent);
-        currentDetailUrl = url || 'https://x.com/i/status/' + id;
-        feedScreen.classList.add('hidden');
-        detailScreen.classList.remove('hidden');
-        window.scrollTo(0, 0);
-        vscode.postMessage({ type: 'openPost', id });
+        openView({ url: url || 'https://x.com/i/status/' + id }, { type: 'openPost', id }, '正在展開推文與回覆...');
       }
     }
   });
@@ -1305,8 +1458,7 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
       }
       case 'loading': {
         if (msg.target === 'feed') {
-          detailScreen.classList.add('hidden');
-          feedScreen.classList.remove('hidden');
+          closeDetailScreen();
           window.scrollTo(0, 0);
           onboarding.classList.add('hidden');
           destroyVideosIn(feedList);
@@ -1317,11 +1469,6 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
         } else if (msg.target === 'more') {
           loadingMore = true;
           loadMoreBtn.textContent = '載入中...';
-        } else if (msg.target === 'detail') {
-          destroyVideosIn(detailContent);
-          detailContent.innerHTML = '';
-          detailStatus.className = 'status-box';
-          detailStatus.textContent = '正在展開推文與回覆...';
         }
         break;
       }
@@ -1361,14 +1508,15 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case 'postDetailData': {
-        detailStatus.classList.add('hidden');
+        const v = findView(msg.viewId);
+        if (!v) break;
         const d = msg.detail || {};
         let html = '';
         if (Array.isArray(d.parents) && d.parents.length > 0) {
           html += '<div class="chain">' + d.parents.map(p => renderPostHtml(p, false)).join('') + '</div>';
         }
         if (d.target) {
-          currentDetailUrl = d.target.url;
+          v.url = d.target.url;
           html += '<div class="chain">' + renderPostHtml(d.target, true) + '</div>';
         }
         if (Array.isArray(d.replies) && d.replies.length > 0) {
@@ -1379,20 +1527,44 @@ export class XFeedViewProvider implements vscode.WebviewViewProvider {
         } else {
           html += '<div class="status-box">尚無顯示的回覆，可點右上角「↗ 原推文」在瀏覽器檢視。</div>';
         }
-        detailContent.innerHTML = html;
-        observeAutoImages(detailContent);
+        v.el.innerHTML = html;
+        observeAutoImages(v.el);
+        break;
+      }
+      case 'profileData': {
+        const v = findView(msg.viewId);
+        if (!v) break;
+        v.el.innerHTML =
+          renderProfileHtml(msg.profile) +
+          (msg.chains.length === 0
+            ? '<div class="status-box">' + (msg.profile.isProtected ? '這個帳號的推文受到保護，只有獲准的跟隨者可以查看。' : '目前沒有可顯示的推文。') + '</div>'
+            : '');
+        observeAutoImages(v.el);
+        appendProfilePosts(v, msg);
+        break;
+      }
+      case 'moreProfileData': {
+        const v = findView(msg.viewId);
+        if (v) appendProfilePosts(v, msg);
         break;
       }
       case 'error': {
+        if (msg.target === 'detail' || msg.target === 'moreProfile') {
+          const v = findView(msg.viewId);
+          if (!v) break;
+          if (msg.target === 'detail') {
+            v.el.innerHTML = '<div class="error-box">' + esc(msg.message) + '</div>';
+          } else {
+            v.loadingMore = false;
+            v.moreFailed = true;
+            v.el.querySelector('[data-profile-more]').textContent = msg.message + '（點擊重試）';
+          }
+          break;
+        }
         loadingMore = false;
         loadMoreBtn.textContent = '重試載入更多';
-        if (msg.target === 'detail') {
-          detailStatus.className = 'error-box';
-          detailStatus.textContent = msg.message;
-        } else {
-          feedStatus.className = 'error-box';
-          feedStatus.textContent = msg.message;
-        }
+        feedStatus.className = 'error-box';
+        feedStatus.textContent = msg.message;
         break;
       }
       case 'imageLoaded': {
